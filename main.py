@@ -12,6 +12,7 @@ from playerhp import draw_status
 WEB = sys.platform == "emscripten"  # ブラウザで動いているか
 if WEB:
     import platform
+    from urllib.parse import unquote
 
 pygame.init()
 W, H = 640, 480
@@ -157,7 +158,7 @@ async def choose(event, picture, state, label, **words):
 
 
 def write_save(state):
-    data = json.dumps(state, ensure_ascii=False)
+    data = json.dumps(state)  # 英数字だけにして文字化けを防ぐ
     if WEB:
         platform.window.localStorage.setItem(SAVE_KEY, data)
     else:
@@ -210,8 +211,10 @@ async def input_name():
         while True:
             screen.fill(BLACK)
             await flip()
-            answer = platform.window.prompt("名前を入力してください（8文字まで）")
-            name = str(answer).strip()[:8] if answer else ""
+            # 日本語はそのまま渡すと文字化けするので、英数字に変換してやり取りする
+            message = json.dumps("名前を入力してください（8文字まで）")
+            answer = platform.window.eval(f"encodeURIComponent(prompt({message}) || '')")
+            name = unquote(str(answer)).strip()[:8]
             if name:
                 return name
 
