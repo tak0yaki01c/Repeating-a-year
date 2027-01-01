@@ -2,3 +2,5 @@
 .vscode/
 save.json
 __pycache__/
+update.ps1
+build/
