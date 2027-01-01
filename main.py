@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -8,6 +9,10 @@ import pygame
 import story
 from playerhp import draw_status
 
+WEB = sys.platform == "emscripten"  # ブラウザで動いているか
+if WEB:
+    import platform
+
 pygame.init()
 W, H = 640, 480
 PANEL_Y = 260  # これより下が黒い文章エリア
@@ -17,10 +22,11 @@ clock = pygame.time.Clock()
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SAVE_FILE = os.path.join(BASE, "save.json")
+SAVE_KEY = "repeating-a-year-save"  # ブラウザ版の保存名
 WHITE, BLACK, GRAY = (255, 255, 255), (0, 0, 0), (130, 130, 130)
-JP = "meiryo,yugothic,msgothic,hiraginosans,hiraginokakugothicpron,notosanscjkjp,notosanscjk"
-font = pygame.font.SysFont(JP, 22)
-big = pygame.font.SysFont(JP, 36)
+FONT_FILE = os.path.join(BASE, "font.ttf")  # ブラウザには日本語フォントがないので同梱する
+font = pygame.font.Font(FONT_FILE, 22)
+big = pygame.font.Font(FONT_FILE, 36)
 _images = {}
 
 
@@ -32,9 +38,10 @@ def events():
         yield e
 
 
-def flip():
+async def flip():
     pygame.display.flip()
     clock.tick(60)
+    await asyncio.sleep(0)  # ブラウザに画面更新の時間を渡す
 
 
 def clicked(e):
@@ -80,7 +87,7 @@ def draw_text(text):
         x += width
 
 
-def say(text, picture, state, wait_ms=None):
+async def say(text, picture, state, wait_ms=None):
     """一文字ずつ表示。wait_msがなければクリックで次へ"""
     text = text.replace("{name}", state["name"])
     pygame.event.clear(pygame.MOUSEBUTTONDOWN)
@@ -105,9 +112,9 @@ def say(text, picture, state, wait_ms=None):
                 text_center("▼", font, WHITE, (W - 30, H - 30))
             elif now - done_at >= wait_ms:
                 return
-        flip()
+        await flip()
 
-def fade_out(duration=1500):
+async def fade_out(duration=1500):
     snapshot = screen.copy()
     cover = pygame.Surface((W,H))
     start = pygame.time.get_ticks()
@@ -117,11 +124,11 @@ def fade_out(duration=1500):
         screen.blit(snapshot,(0,0))
         cover.set_alpha(min(255,int(255* passed / duration )))
         screen.blit(cover,(0,0))
-        flip()
+        await flip()
         if passed >= duration + 500:
             return
     
-def choose(event, picture, state, label, **words):
+async def choose(event, picture, state, label, **words):
     question, options = event
     question = question.format(name=state["name"], **words)
     rects = [pygame.Rect(17 + i * 208, 315, 190, 56) for i in range(3)]
@@ -134,9 +141,9 @@ def choose(event, picture, state, label, **words):
                         _, hp, brain, result, *effect = option
                         state["hp"] = max(0, min(100, state["hp"] + hp))
                         state["brain"] = max(0, min(100, state["brain"] + brain))
-                        say(result, picture, state, wait_ms=3000)
+                        await say(result, picture, state, wait_ms=3000)
                         if "fade" in effect:
-                            fade_out()
+                            await fade_out()
                         return
         draw_scene(picture, state)
         draw_text(question)
@@ -146,13 +153,32 @@ def choose(event, picture, state, label, **words):
             pygame.draw.rect(screen, WHITE, rect, 3)
             text_center(option[0], font, WHITE, rect.center)
         text_center(label, font, GRAY, (540, 445))
-        flip()
+        await flip()
+
+
+def write_save(state):
+    data = json.dumps(state, ensure_ascii=False)
+    if WEB:
+        platform.window.localStorage.setItem(SAVE_KEY, data)
+    else:
+        with open(SAVE_FILE, "w", encoding="utf-8") as f:
+            f.write(data)
+
+
+def delete_save():
+    if WEB:
+        platform.window.localStorage.removeItem(SAVE_KEY)
+    elif os.path.exists(SAVE_FILE):
+        os.remove(SAVE_FILE)
 
 
 def load_save():
     try:
-        with open(SAVE_FILE, encoding="utf-8") as f:
-            data = json.load(f)
+        if WEB:
+            data = json.loads(str(platform.window.localStorage.getItem(SAVE_KEY)))
+        else:
+            with open(SAVE_FILE, encoding="utf-8") as f:
+                data = json.load(f)
         if all(k in data for k in ("name", "turn", "hp", "brain")):
             return data
     except (OSError, ValueError, TypeError):
@@ -160,7 +186,7 @@ def load_save():
     return None
 
 
-def title():
+async def title():
     new_btn = pygame.Rect(200, 280, 240, 60)
     cont_btn = pygame.Rect(200, 365, 240, 60)
     while True:
@@ -176,10 +202,19 @@ def title():
         for rect, label, on in ((new_btn, "はじめから", True), (cont_btn, "つづきから", bool(save))):
             pygame.draw.rect(screen, BLACK, rect)
             text_center(label, font, WHITE if on else GRAY, rect.center)
-        flip()
+        await flip()
 
 
-def input_name():
+async def input_name():
+    if WEB:  # ブラウザ版は入力ダイアログを使う（日本語やスマホに対応）
+        while True:
+            screen.fill(BLACK)
+            await flip()
+            answer = platform.window.prompt("名前を入力してください（8文字まで）")
+            name = str(answer).strip()[:8] if answer else ""
+            if name:
+                return name
+
     name, composing = "", ""
     box = pygame.Rect(170, 210, 300, 50)
     ok = pygame.Rect(260, 300, 120, 50)
@@ -208,10 +243,10 @@ def input_name():
         text_center(name + composing + "_", font, WHITE, box.center)
         pygame.draw.rect(screen, WHITE, ok, 3)
         text_center("決定", font, WHITE, ok.center)
-        flip()
+        await flip()
 
 
-def fade_in(picture, state):
+async def fade_in(picture, state):
     """黒画面で3秒待ってからフェードイン"""
     start = pygame.time.get_ticks()
     cover = pygame.Surface((W, H))
@@ -225,39 +260,37 @@ def fade_in(picture, state):
             draw_scene(picture, state)
             cover.set_alpha(255 - int(255 * (passed - 3000) / 1500))
             screen.blit(cover, (0, 0))
-        flip()
+        await flip()
 
 
-def play(state):
+async def play(state):
     while state["turn"] <= story.MAX_TURN:
-        with open(SAVE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)  # ターン開始時に自動保存
+        write_save(state)  # ターン開始時に自動保存
         label = f"ターン {state['turn']}/{story.MAX_TURN}"
-        choose(story.MORNING, "picture-2", state, label)
+        await choose(story.MORNING, "picture-2", state, label)
         for number in range(1, 5):
-            choose(story.CLASS, "picture-1", state, label, number=number)
-        choose(story.NIGHT, "picture-3", state, label)
+            await choose(story.CLASS, "picture-1", state, label, number=number)
+        await choose(story.NIGHT, "picture-3", state, label)
         state["turn"] += 1
 
     clear = state["hp"] >= story.CLEAR_HP and state["brain"] >= story.CLEAR_BRAIN
     for line in story.CLEAR_TEXT if clear else story.FAIL_TEXT:
-        say(line, "picture-1", state)
-    if os.path.exists(SAVE_FILE):
-        os.remove(SAVE_FILE)
+        await say(line, "picture-1", state)
+    delete_save()
 
 
-def main():
+async def main():
     while True:
-        state = title()
+        state = await title()
         if state is None:
-            state = {"name": input_name(), "turn": 1,
+            state = {"name": await input_name(), "turn": 1,
                      "hp": story.START_HP, "brain": story.START_BRAIN}
-            fade_in(story.INTRO[0][0], state)
+            await fade_in(story.INTRO[0][0], state)
             for picture, lines in story.INTRO:
                 for line in lines:
-                    say(line, picture, state)
-        play(state)
+                    await say(line, picture, state)
+        await play(state)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

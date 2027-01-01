@@ -1,5 +1,6 @@
 import pygame
 import math
+import sys
 
 MAX_HP = 100
 MAX_BRAIN = 100
@@ -60,7 +61,10 @@ def draw_status(surface, playerhp, brain):
     """HPバー・学力バー・ランクを描く"""
     global _font
     if _font is None:
-        _font = pygame.font.SysFont("courier", 24)
+        if sys.platform == "emscripten":
+            _font = pygame.font.Font(None, 28)
+        else:
+            _font = pygame.font.SysFont("courier", 24)
         _font.set_bold(True)
 
     ratio = playerhp / MAX_HP
