@@ -206,17 +206,75 @@ async def title():
         await flip()
 
 
+# 透明な入力欄をゲーム画面の四角の上に重ねる（日本語変換はブラウザに任せる）
+# 文字化けを防ぐため、この中は英数字だけで書く
+OPEN_INPUT_JS = """
+(() => {
+  const old = document.getElementById("name-input");
+  if (old) old.remove();
+  const i = document.createElement("input");
+  i.id = "name-input";
+  i.maxLength = 8;
+  i.autocomplete = "off";
+  i.style.cssText = "position:fixed;z-index:1000;box-sizing:border-box;border:0;outline:0;padding:0;background:transparent;color:white;caret-color:white;text-align:center";
+  for (const type of ["keydown", "keyup", "keypress"]) {
+    i.addEventListener(type, (e) => {
+      e.stopPropagation();
+      if (type === "keydown" && e.key === "Enter" && !e.isComposing && e.keyCode !== 229) i.dataset.done = "1";
+    });
+  }
+  document.body.appendChild(i);
+  i.focus();
+})()
+"""
+
+# 入力欄の位置を画面の大きさに合わせ、入力中の文字とEnterの状態を返す
+READ_INPUT_JS = """
+(() => {
+  const i = document.getElementById("name-input");
+  const c = document.getElementById("canvas").getBoundingClientRect();
+  const sx = c.width / 640, sy = c.height / 480;
+  i.style.left = (c.left + 170 * sx) + "px";
+  i.style.top = (c.top + 210 * sy) + "px";
+  i.style.width = (300 * sx) + "px";
+  i.style.height = (50 * sy) + "px";
+  i.style.fontSize = (22 * sy) + "px";
+  return (i.dataset.done || "0") + encodeURIComponent(i.value);
+})()
+"""
+
+
+def draw_name_screen(box, ok, typed):
+    screen.fill(BLACK)
+    text_center("名前を入力してください（8文字まで）", font, WHITE, (W // 2, 160))
+    pygame.draw.rect(screen, WHITE, box, 3)
+    text_center(typed, font, WHITE, box.center)
+    pygame.draw.rect(screen, WHITE, ok, 3)
+    text_center("決定", font, WHITE, ok.center)
+
+
+async def input_name_web():
+    box = pygame.Rect(170, 210, 300, 50)
+    ok = pygame.Rect(260, 300, 120, 50)
+    pygame.event.clear(pygame.MOUSEBUTTONDOWN)
+    platform.window.eval(OPEN_INPUT_JS)
+    while True:
+        answer = str(platform.window.eval(READ_INPUT_JS))
+        name = unquote(answer[1:]).strip()[:8]
+        done = answer[0] == "1"
+        for e in events():
+            if clicked(e) and ok.collidepoint(e.pos):
+                done = True
+        if done and name:
+            platform.window.eval('document.getElementById("name-input").remove()')
+            return name
+        draw_name_screen(box, ok, "")  # 文字は重ねた入力欄が表示する
+        await flip()
+
+
 async def input_name():
-    if WEB:  # ブラウザ版は入力ダイアログを使う（日本語やスマホに対応）
-        while True:
-            screen.fill(BLACK)
-            await flip()
-            # 日本語はそのまま渡すと文字化けするので、英数字に変換してやり取りする
-            message = json.dumps("名前を入力してください（8文字まで）")
-            answer = platform.window.eval(f"encodeURIComponent(prompt({message}) || '')")
-            name = unquote(str(answer)).strip()[:8]
-            if name:
-                return name
+    if WEB:
+        return await input_name_web()
 
     name, composing = "", ""
     box = pygame.Rect(170, 210, 300, 50)
