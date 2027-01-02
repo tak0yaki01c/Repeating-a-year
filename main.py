@@ -12,7 +12,6 @@ from playerhp import draw_status
 WEB = sys.platform == "emscripten"  # ブラウザで動いているか
 if WEB:
     import platform
-    from urllib.parse import unquote
 
 pygame.init()
 W, H = 640, 480
@@ -206,42 +205,84 @@ async def title():
         await flip()
 
 
-# 透明な入力欄をゲーム画面の四角の上に重ねる（日本語変換はブラウザに任せる）
-# 文字化けを防ぐため、この中は英数字だけで書く
-OPEN_INPUT_JS = """
-(() => {
-  const old = document.getElementById("name-input");
-  if (old) old.remove();
-  const i = document.createElement("input");
-  i.id = "name-input";
-  i.maxLength = 8;
-  i.autocomplete = "off";
-  i.style.cssText = "position:fixed;z-index:1000;box-sizing:border-box;border:0;outline:0;padding:0;background:transparent;color:white;caret-color:white;text-align:center";
-  for (const type of ["keydown", "keyup", "keypress"]) {
-    i.addEventListener(type, (e) => {
-      e.stopPropagation();
-      if (type === "keydown" && e.key === "Enter" && !e.isComposing && e.keyCode !== 229) i.dataset.done = "1";
-    });
-  }
-  document.body.appendChild(i);
-  i.focus();
-})()
-"""
+def make_romaji_table():
+    """ローマ字 → ひらがな の対応表を作る"""
+    table = {}
+    for head, kana in (("", "あいうえお"), ("k", "かきくけこ"), ("s", "さしすせそ"), ("t", "たちつてと"),
+                       ("n", "なにぬねの"), ("h", "はひふへほ"), ("m", "まみむめも"), ("r", "らりるれろ"),
+                       ("g", "がぎぐげご"), ("z", "ざじずぜぞ"), ("d", "だぢづでど"), ("b", "ばびぶべぼ"),
+                       ("p", "ぱぴぷぺぽ")):
+        for vowel, ch in zip("aiueo", kana):
+            table[head + vowel] = ch
+        if head:  # きゃ きゅ きょ など
+            for vowel, small in zip("auo", "ゃゅょ"):
+                table[head + "y" + vowel] = table[head + "i"] + small
+    for head, base in (("sh", "し"), ("ch", "ち"), ("j", "じ")):
+        table[head + "i"] = base
+        for vowel, small in zip("aueo", "ゃゅぇょ"):
+            table[head + vowel] = base + small
+    table.update({"ya": "や", "yu": "ゆ", "yo": "よ", "wa": "わ", "wo": "を", "nn": "ん",
+                  "tsu": "つ", "fu": "ふ", "-": "ー"})
+    return table
 
-# 入力欄の位置を画面の大きさに合わせ、入力中の文字とEnterの状態を返す
-READ_INPUT_JS = """
-(() => {
-  const i = document.getElementById("name-input");
-  const c = document.getElementById("canvas").getBoundingClientRect();
-  const sx = c.width / 640, sy = c.height / 480;
-  i.style.left = (c.left + 170 * sx) + "px";
-  i.style.top = (c.top + 210 * sy) + "px";
-  i.style.width = (300 * sx) + "px";
-  i.style.height = (50 * sy) + "px";
-  i.style.fontSize = (22 * sy) + "px";
-  return (i.dataset.done || "0") + encodeURIComponent(i.value);
-})()
-"""
+
+ROMAJI = make_romaji_table()
+
+
+def to_kana(raw):
+    """打ったローマ字をひらがなにする。大文字はそのまま残す"""
+    result, i = "", 0
+    while i < len(raw):
+        for size in (3, 2, 1):
+            part = raw[i:i + size]
+            if part == "nn" and raw[i + 2:i + 3] and raw[i + 2] in "aiueoy":
+                continue  # 「kanna」は「かんな」にする
+            if part in ROMAJI:
+                result += ROMAJI[part]
+                i += len(part)
+                break
+        else:
+            c, after = raw[i], raw[i + 1:i + 2]
+            if c == after and c in "kstpgzdbhfmrjc":
+                result += "っ"
+            elif c == "n" and after and after not in "aiueoy":
+                result += "ん"
+            else:
+                result += c
+            i += 1
+    return result
+
+
+async def input_name_web():
+    """パソコン版と同じ画面。打ったローマ字がひらがなになる"""
+    box = pygame.Rect(170, 210, 300, 50)
+    ok = pygame.Rect(260, 300, 120, 50)
+    raw = ""
+    pygame.key.stop_text_input()
+    pygame.event.clear(pygame.MOUSEBUTTONDOWN)
+    while True:
+        done = False
+        for e in events():
+            if e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_BACKSPACE:
+                    raw = raw[:-1]
+                elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    done = True
+                elif 32 < e.key < 127:
+                    ch = chr(e.key)
+                    if e.mod & pygame.KMOD_SHIFT:
+                        ch = ch.upper()
+                    if len(to_kana(raw + ch)) <= 8:
+                        raw += ch
+            elif clicked(e) and ok.collidepoint(e.pos):
+                done = True
+        name = to_kana(raw)
+        if done:
+            if name.endswith("n"):
+                name = name[:-1] + "ん"
+            return name or "名無し"  # 打てない端末でも先に進めるようにする
+        draw_name_screen(box, ok, name + "_")
+        await flip()
 
 
 def draw_name_screen(box, ok, typed):
@@ -251,25 +292,6 @@ def draw_name_screen(box, ok, typed):
     text_center(typed, font, WHITE, box.center)
     pygame.draw.rect(screen, WHITE, ok, 3)
     text_center("決定", font, WHITE, ok.center)
-
-
-async def input_name_web():
-    box = pygame.Rect(170, 210, 300, 50)
-    ok = pygame.Rect(260, 300, 120, 50)
-    pygame.event.clear(pygame.MOUSEBUTTONDOWN)
-    platform.window.eval(OPEN_INPUT_JS)
-    while True:
-        answer = str(platform.window.eval(READ_INPUT_JS))
-        name = unquote(answer[1:]).strip()[:8]
-        done = answer[0] == "1"
-        for e in events():
-            if clicked(e) and ok.collidepoint(e.pos):
-                done = True
-        if done and name:
-            platform.window.eval('document.getElementById("name-input").remove()')
-            return name
-        draw_name_screen(box, ok, "")  # 文字は重ねた入力欄が表示する
-        await flip()
 
 
 async def input_name():
@@ -353,5 +375,21 @@ async def main():
         await play(state)
 
 
+async def run():
+    try:
+        await main()
+    except Exception:
+        # ブラウザではエラーが見えないので、画面に表示する
+        import traceback
+        lines = traceback.format_exc().splitlines()[-12:]
+        small = pygame.font.Font(FONT_FILE, 14)
+        while True:
+            list(events())
+            screen.fill(BLACK)
+            for i, line in enumerate(lines):
+                screen.blit(small.render(line[-75:], True, WHITE), (10, 10 + i * 22))
+            await flip()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run())
