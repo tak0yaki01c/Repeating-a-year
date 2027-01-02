@@ -57,7 +57,7 @@ def text_center(text, f, color, center):
 def draw_picture(name):
     """images/<name>.png があれば表示。なければ仮の枠を表示"""
     if name not in _images:
-        path = os.path.join(BASE, "images", name + ".webp")
+        path = os.path.join(BASE, "images", name + ".png")
         if os.path.exists(path):
             _images[name] = pygame.transform.smoothscale(
                 pygame.image.load(path).convert_alpha(), (W, PANEL_Y))
